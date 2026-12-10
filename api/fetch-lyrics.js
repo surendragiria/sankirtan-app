@@ -275,9 +275,12 @@ module.exports = async (req, res) => {
     while (ls.length && (!ls[0].trim() || !isDev(ls[0]))) ls.shift();
     while (ls.length && (!ls[ls.length - 1].trim() || !isDev(ls[ls.length - 1]))) ls.pop();
     lyrics = ls.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-    // No lyrics block in the raw HTML (JavaScript-rendered page?) — try the reader.
-    if (!isRoot && devCount(lyrics) < 40) {
-      const viaReader = await tryReader('no lyrics in page HTML');
+    // S149: when the song did not come from structured data or a recognised
+    // content region, we only guessed from the whole page — and on sites
+    // whose lyrics are rendered by JavaScript that guess is the "latest
+    // bhajans" sidebar. Let the reader (real browser) have the first say.
+    if (!isRoot && !ld.lyrics && best === 0) {
+      const viaReader = await tryReader(devCount(lyrics) < 40 ? 'no lyrics in page HTML' : 'lyrics guessed from whole page');
       if (viaReader) return viaReader;
     }
     // A site's home/listing page has many short excerpts, not one song.
