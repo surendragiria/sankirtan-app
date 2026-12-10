@@ -1117,7 +1117,7 @@ const dayKey = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() +
 
 // Admin user ID (client-side check only hides UI — enforce in Firestore rules!)
 const ADMIN_UID = 'ukY1LbmeVCYv803ipg0wJgyEL1F2';
-const APP_VERSION = '2026.12.10.s150';
+const APP_VERSION = '2026.12.10.s151';
 const AUTO_SCROLL_VIEWS = ['live-program', 'bhajan-detail', 'public-bhajan-detail'];
 const LIVE_SCROLL_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
@@ -3464,6 +3464,36 @@ const App = () => {
     source: ''
   });
 
+  // SESSION 151: unsaved drafts survive a reload / app restart. While an
+  // Add form is open its contents are mirrored to localStorage; the draft
+  // is cleared on a successful save or when the user taps "Start fresh".
+  const DRAFT_KEY_BHAJAN = 'sankirtan-draft-bhajan';
+  const DRAFT_KEY_PUBLIC = 'sankirtan-draft-public';
+  const [draftRestored, setDraftRestored] = useState(null); // 'bhajan' | 'public' | null
+  const readDraft = (key) => { try { const j = JSON.parse(localStorage.getItem(key) || 'null'); return j && (String(j.title || '').trim() || String(j.lyrics || '').trim()) ? j : null; } catch { return null; } };
+  const clearDraft = (key) => { try { localStorage.removeItem(key); } catch {} };
+  useEffect(() => {
+    if (currentView !== 'add-bhajan' || editingBhajan) return;
+    const t = setTimeout(() => {
+      try {
+        if (String(bhajanForm.title || '').trim() || String(bhajanForm.lyrics || '').trim()) localStorage.setItem(DRAFT_KEY_BHAJAN, JSON.stringify({ ...bhajanForm, savedAt: Date.now() }));
+        else localStorage.removeItem(DRAFT_KEY_BHAJAN);
+      } catch {}
+    }, 400);
+    return () => clearTimeout(t);
+  }, [bhajanForm, currentView, editingBhajan]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!showPublicBhajanForm || editingPublicBhajan) return;
+    const t = setTimeout(() => {
+      try {
+        if (String(publicBhajanForm.title || '').trim() || String(publicBhajanForm.lyrics || '').trim()) localStorage.setItem(DRAFT_KEY_PUBLIC, JSON.stringify({ ...publicBhajanForm, savedAt: Date.now() }));
+        else localStorage.removeItem(DRAFT_KEY_PUBLIC);
+      } catch {}
+    }, 400);
+    return () => clearTimeout(t);
+  }, [publicBhajanForm, showPublicBhajanForm, editingPublicBhajan]); // eslint-disable-line react-hooks/exhaustive-deps
+  const draftAge = (d) => { const m = Math.round((Date.now() - (d && d.savedAt ? d.savedAt : Date.now())) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+
   // Hindi Typing states
   const [hindiTypingEnabled, setHindiTypingEnabled] = useState(() => {
     // SESSION 90: default OFF on phones — Gboard's Hindi keyboard and
@@ -5704,20 +5734,12 @@ const App = () => {
   // ==============================================
   // BHAJAN CRUD OPERATIONS
   // ==============================================
+  const EMPTY_BHAJAN_FORM = { title: '', lyrics: '', deity: 'Babosa', category: 'Bhajan', language: 'Hindi', dhun: '', scale: '', singer: '', lyricist: '', keywords: [], source: '' };
   const openAddBhajan = () => {
-    setBhajanForm({
-      title: '',
-      lyrics: '',
-      deity: 'Babosa',
-      category: 'Bhajan',
-      language: 'Hindi',
-      dhun: '',
-      scale: '',
-      singer: '',       // SESSION 11
-      lyricist: '',     // SESSION 11
-      keywords: [],
-      source: ''
-    });
+    const draft = readDraft(DRAFT_KEY_BHAJAN);
+    const { savedAt, ...restored } = draft || {};
+    setBhajanForm(draft ? { ...EMPTY_BHAJAN_FORM, ...restored } : { ...EMPTY_BHAJAN_FORM });
+    setDraftRestored(draft ? 'bhajan' : null);
     setBhajanFormError('');
     setEditingBhajan(null);
     setOcrMessage('');
@@ -5812,6 +5834,8 @@ const App = () => {
           stats: { ...prev.stats, bhajanCount: (prev.stats?.bhajanCount || 0) + 1 }
         }));
 
+        clearDraft(DRAFT_KEY_BHAJAN);
+        setDraftRestored(null);
         setCurrentView('library');
         showToast(`✅ "${bhajanData.title}" added to your library`);
       }
@@ -6853,6 +6877,10 @@ const App = () => {
       applyToCopies: true,
       ...(prefill && typeof prefill === 'object' && !prefill.nativeEvent ? prefill : {})
     });
+    const hasPrefill = prefill && typeof prefill === 'object' && !prefill.nativeEvent && (prefill.title || prefill.lyrics);
+    const draft = hasPrefill ? null : readDraft(DRAFT_KEY_PUBLIC);
+    if (draft) { const { savedAt, ...restored } = draft; setPublicBhajanForm(prev => ({ ...prev, ...restored })); }
+    setDraftRestored(draft ? 'public' : null);
     setEditingPublicBhajan(null);
     setPublicBhajanFormError('');
     setShowPublicBhajanForm(true);
@@ -7064,6 +7092,8 @@ const App = () => {
           setPublishFromId(null);
         }
         showToast(`✅ "${bhajanData.title}" added to Public Library`);
+        clearDraft(DRAFT_KEY_PUBLIC);
+        setDraftRestored(null);
       }
 
       setShowPublicBhajanForm(false);
@@ -10255,6 +10285,12 @@ const App = () => {
               </div>
 
               <div className={fCard}>
+                {!isEdit && draftRestored === 'bhajan' && (
+                  <div className={`mb-4 px-3 py-2 rounded-lg text-sm flex items-center justify-between gap-3 ${darkMode ? 'bg-amber-900/30 text-amber-100 border border-amber-700/40' : 'bg-amber-50 text-amber-900 border border-amber-200'}`}>
+                    <span>📝 Unsaved draft restored ({draftAge(readDraft(DRAFT_KEY_BHAJAN))}).</span>
+                    <button type="button" onClick={() => { clearDraft(DRAFT_KEY_BHAJAN); setBhajanForm({ ...EMPTY_BHAJAN_FORM }); setDraftRestored(null); }} className="text-xs font-semibold underline underline-offset-2 flex-shrink-0">Start fresh</button>
+                  </div>
+                )}
                 {/* ---------- Title ---------- */}
                 <div className="mb-5 relative">
                   <input
@@ -13330,6 +13366,12 @@ const App = () => {
               </div>
 
               <div className="p-6">
+                {!editingPublicBhajan && draftRestored === 'public' && (
+                  <div className="mb-4 px-3 py-2 rounded-lg text-sm flex items-center justify-between gap-3 bg-amber-50 text-amber-900 border border-amber-200">
+                    <span>📝 Unsaved draft restored ({draftAge(readDraft(DRAFT_KEY_PUBLIC))}).</span>
+                    <button type="button" onClick={() => { clearDraft(DRAFT_KEY_PUBLIC); setPublicBhajanForm(prev => ({ ...prev, title: '', lyrics: '', dhun: '', scale: '', singer: '', lyricist: '', keywords: [], source: '' })); setDraftRestored(null); }} className="text-xs font-semibold underline underline-offset-2 flex-shrink-0">Start fresh</button>
+                  </div>
+                )}
                 {/* ---------- Title ---------- */}
                 <div className="mb-5 relative">
                   <input type="text" {...hp('title')} className={pIn + ' text-lg font-semibold'} placeholder={hindiTypingEnabled ? 'Title — type in English, space converts to Hindi' : 'Title · शीर्षक'} aria-label="Title (required)" />
