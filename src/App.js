@@ -1117,7 +1117,7 @@ const dayKey = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() +
 
 // Admin user ID (client-side check only hides UI — enforce in Firestore rules!)
 const ADMIN_UID = 'ukY1LbmeVCYv803ipg0wJgyEL1F2';
-const APP_VERSION = '2026.12.04.s148';
+const APP_VERSION = '2026.12.10.s150';
 const AUTO_SCROLL_VIEWS = ['live-program', 'bhajan-detail', 'public-bhajan-detail'];
 const LIVE_SCROLL_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
@@ -3251,6 +3251,11 @@ const App = () => {
   const [fetchBusy, setFetchBusy] = useState(false);
   const [fetchResult, setFetchResult] = useState(null); // { title, lyrics, text, host } | { error }
   const [fetchShowFull, setFetchShowFull] = useState(false);
+  const fetchAbortRef = useRef(null); // S150: Reset cancels an in-flight fetch
+  const resetFetchCard = () => {
+    if (fetchAbortRef.current) { try { fetchAbortRef.current.abort(); } catch {} fetchAbortRef.current = null; }
+    setFetchUrl(''); setFetchResult(null); setFetchShowFull(false); setFetchBusy(false);
+  };
   const [notesDraft, setNotesDraft] = useState(null); // null = not editing
   const [scaleDraft, setScaleDraft] = useState(null); // SESSION 84: null = not editing scale inline
   const [publicFilterDeity, setPublicFilterDeity] = useState('');
@@ -6970,8 +6975,10 @@ const App = () => {
     const u = fetchUrl.trim();
     if (!u) return;
     setFetchBusy(true); setFetchResult(null); setFetchShowFull(false);
+    const ac = new AbortController();
+    fetchAbortRef.current = ac;
     try {
-      const r = await fetch('/api/fetch-lyrics?url=' + encodeURIComponent(u), { headers: await authHeader() });
+      const r = await fetch('/api/fetch-lyrics?url=' + encodeURIComponent(u), { headers: await authHeader(), signal: ac.signal });
       const j = await r.json();
       if (!j.ok || !j.lyrics) {
         // Blocked for our server, or nothing found: try the site's wiki API from this browser.
@@ -6982,11 +6989,12 @@ const App = () => {
       if (!j.ok) setFetchResult({ error: j.error || 'Could not fetch' });
       else setFetchResult({ title: j.title || '', lyrics: j.lyrics || '', text: j.text || '', host: j.host, url: u, hint: j.hint });
     } catch (e) {
+      if (ac.signal.aborted) return; // Reset pressed
       let alt = null;
       try { alt = await fetchViaMediaWiki(u); } catch { alt = null; }
       if (alt) setFetchResult(alt); else setFetchResult({ error: 'Could not reach the fetch service' });
     } finally {
-      setFetchBusy(false);
+      if (fetchAbortRef.current === ac) { fetchAbortRef.current = null; setFetchBusy(false); }
     }
   };
 
@@ -12909,6 +12917,15 @@ const App = () => {
                   >
                     {fetchBusy ? 'Fetching…' : 'Fetch'}
                   </button>
+                  {(fetchUrl || fetchResult || fetchBusy) && (
+                    <button
+                      onClick={resetFetchCard}
+                      title="Clear the link and result"
+                      className="px-3 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-xl"
+                    >
+                      ↺ Reset
+                    </button>
+                  )}
                 </div>
                 {fetchResult && !fetchResult.error && fetchResult.hint && (
                   <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 text-sm">💡 {fetchResult.hint}</div>
@@ -12953,7 +12970,7 @@ const App = () => {
                       >
                         Use in new public bhajan →
                       </button>
-                      <button onClick={() => { setFetchResult(null); setFetchUrl(''); }} className="px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-xl">Clear</button>
+                      <button onClick={resetFetchCard} className="px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-xl">Reset</button>
                     </div>
                     <p className="text-[11px] text-gray-500">From {fetchResult.host}. Please make sure you have the right to reproduce these lyrics.</p>
                   </div>
