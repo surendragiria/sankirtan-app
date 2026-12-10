@@ -150,6 +150,33 @@ const lyricsFromJsonLd = (html) => {
   return out;
 };
 
+// SESSION 149: markdown (from the reader fallback) → plain text lines.
+const mdToText = (md) => md
+  .replace(/\r\n/g, '\n')
+  .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')            // images
+  .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')            // links → text
+  .replace(/^\s{0,3}(#{1,6}|>|[-*+]\s|\d+\.\s)/gm, '')   // headings, quotes, bullets
+  .replace(/^\s*([-*_]\s*){3,}$/gm, '')                // rules
+  .replace(/(\*\*|__|[*_~`])/g, '')                    // emphasis / code marks
+  .split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).join('\n')
+  .replace(/\n{3,}/g, '\n\n')
+  .trim();
+
+// Some sites refuse datacenter IPs or render their lyrics with JavaScript.
+// r.jina.ai fetches the page with a real browser and returns readable
+// markdown; we only ever keep the extracted lyrics text.
+const fetchViaReader = async (url, signal) => {
+  const r = await fetch('https://r.jina.ai/' + url, {
+    signal,
+    headers: { 'Accept': 'text/plain', 'X-No-Cache': 'true', 'User-Agent': 'sankirtan-app/1.0' }
+  });
+  if (!r.ok) throw new Error(`reader answered ${r.status}`);
+  const md = (await r.text()).slice(0, 1.5 * 1024 * 1024);
+  const titleM = md.match(/^Title:\s*(.+)$/m);
+  const body = md.replace(/^(Title|URL Source|Published Time|Markdown Content):.*$/gm, '');
+  return { title: titleM ? titleM[1].trim() : '', text: mdToText(body) };
+};
+
 const { requireUser } = require('./_auth');
 
 module.exports = async (req, res) => {
@@ -164,25 +191,59 @@ module.exports = async (req, res) => {
   if (PRIVATE_HOST.test(url.hostname)) return res.status(400).json({ ok: false, error: 'That address is not allowed' });
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 22000); // slow ad-heavy sites; function maxDuration is 30s (vercel.json)
+  const timer = setTimeout(() => ctrl.abort(), 26000); // slow ad-heavy sites; function maxDuration is 30s (vercel.json)
+  const isRoot = url.pathname === '/' || url.pathname === '';
+  // Reader fallback (S149): used when the site refuses us, the network fails,
+  // or the page has no recognisable lyrics block.
+  const tryReader = async (why) => {
+    try {
+      const rd = await fetchViaReader(url.toString(), ctrl.signal);
+      const cands = [pickLyrics(rd.text), pickLyricsByLines(rd.text, [rd.title])];
+      let ly = cands.reduce((a, b) => (devCount(b) > devCount(a) ? b : a), '');
+      const isDev = (l) => { const d = devCount(l); const n = (l.match(/\p{L}/gu) || []).length || 1; return d / n >= 0.5; };
+      // Drop the page heading (often the title minus a translit suffix) and nav links.
+      const tnorm = rd.title.replace(/\s+/g, ' ').trim();
+      const isHeading = (l) => { const t = l.replace(/\s+/g, ' ').trim(); return t.length >= 6 && (t === tnorm || tnorm.startsWith(t) || t.startsWith(tnorm)); };
+      let ls = ly.split('\n').filter(l => !isHeading(l) && !/^read in (english|hindi)$/i.test(l.trim()));
+      while (ls.length && (!ls[0].trim() || !isDev(ls[0]))) ls.shift();
+      while (ls.length && (!ls[ls.length - 1].trim() || !isDev(ls[ls.length - 1]))) ls.pop();
+      ly = ls.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+      if (devCount(ly) < 40) return null;
+      res.status(200).json({ ok: true, host: url.hostname, title: isRoot ? '' : rd.title, lyrics: isRoot ? '' : ly, text: rd.text.slice(0, 60000), hint: '', source: 'reader', note: why });
+      return true;
+    } catch (e) { return null; }
+  };
   try {
-    const r = await fetch(url.toString(), {
-      signal: ctrl.signal,
-      redirect: 'follow',
-      headers: {
-        // Some lyrics sites (Cloudflare "bot fight" mode) refuse unknown
-        // user-agents with a 403; present as an ordinary browser.
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
-        'Accept-Language': 'hi-IN,hi;q=0.9,en;q=0.8'
+    let html = '';
+    let directErr = '';
+    try {
+      const r = await fetch(url.toString(), {
+        signal: AbortSignal.any ? AbortSignal.any([ctrl.signal, AbortSignal.timeout(12000)]) : ctrl.signal,
+        redirect: 'follow',
+        headers: {
+          // Some lyrics sites (Cloudflare "bot fight" mode) refuse unknown
+          // user-agents with a 403; present as an ordinary browser.
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+          'Accept-Language': 'hi-IN,hi;q=0.9,en;q=0.8'
+        }
+      });
+      const ct = r.headers.get('content-type') || '';
+      if (!r.ok) directErr = `The page answered with ${r.status}`;
+      else if (!/html|xml|text\/plain/i.test(ct)) return res.status(415).json({ ok: false, error: 'That link is not a web page' });
+      else {
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 1.5 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'Page is too large' });
+        html = buf.toString('utf8');
       }
-    });
-    const ct = r.headers.get('content-type') || '';
-    if (!r.ok) return res.status(502).json({ ok: false, error: `The page answered with ${r.status}` });
-    if (!/html|xml|text\/plain/i.test(ct)) return res.status(415).json({ ok: false, error: 'That link is not a web page' });
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length > 1.5 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'Page is too large' });
-    const html = buf.toString('utf8');
+    } catch (e) {
+      directErr = e && (e.name === 'AbortError' || e.name === 'TimeoutError') ? 'The page took too long to respond' : `Could not fetch that page (${(e && e.cause && e.cause.code) || (e && e.message) || 'network error'})`;
+    }
+    if (!html) {
+      const viaReader = await tryReader(directErr);
+      if (viaReader) return viaReader;
+      return res.status(502).json({ ok: false, error: directErr || 'Could not fetch that page' });
+    }
     const titleM = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const h1M = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
     const clean = (s) => decode(s.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
@@ -214,8 +275,12 @@ module.exports = async (req, res) => {
     while (ls.length && (!ls[0].trim() || !isDev(ls[0]))) ls.shift();
     while (ls.length && (!ls[ls.length - 1].trim() || !isDev(ls[ls.length - 1]))) ls.pop();
     lyrics = ls.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    // No lyrics block in the raw HTML (JavaScript-rendered page?) — try the reader.
+    if (!isRoot && devCount(lyrics) < 40) {
+      const viaReader = await tryReader('no lyrics in page HTML');
+      if (viaReader) return viaReader;
+    }
     // A site's home/listing page has many short excerpts, not one song.
-    const isRoot = url.pathname === '/' || url.pathname === '';
     const hint = isRoot ? 'That is the site\'s home page — open the bhajan you want and paste that page\'s link.' : (lyrics ? '' : 'No Hindi lyrics block was found on that page.');
     const outTitle = title || ld.title || '';
     return res.status(200).json({ ok: true, host: url.hostname, title: isRoot ? '' : outTitle, lyrics: isRoot ? '' : lyrics, text: fullText.slice(0, 60000), hint, source: ld.lyrics ? 'structured-data' : 'page-text' });
