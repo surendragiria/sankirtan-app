@@ -1117,7 +1117,7 @@ const dayKey = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() +
 
 // Admin user ID (client-side check only hides UI — enforce in Firestore rules!)
 const ADMIN_UID = 'ukY1LbmeVCYv803ipg0wJgyEL1F2';
-const APP_VERSION = '2026.12.10.s151';
+const APP_VERSION = '2026.12.14.s152';
 const AUTO_SCROLL_VIEWS = ['live-program', 'bhajan-detail', 'public-bhajan-detail'];
 const LIVE_SCROLL_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
@@ -1290,13 +1290,25 @@ const rankByTier = (list, foldedQuery) => {
     .map(x => x.b);
 };
 
-// SESSION 77: top-N title matches for the search dropdown.
-const titleSuggestions = (list, rawQuery, n = 5) => {
+// SESSION 152: the dropdown also offers तर्ज़ / singer / lyricist / mood
+// matches (after title matches), each with the line that matched so the
+// user sees why it is suggested. Returns [{ b, why }].
+const searchSuggestions = (list, rawQuery, n = 6) => {
   const q = foldSearchKey(rawQuery);
   if (!q || q.length < 2) return [];
+  const words = q.split(' ').filter(Boolean);
+  const hitText = (t) => { if (!t) return false; const f = foldSearchKey(t), l = foldSearchKey(devToLatin(t)); return words.every(w => f.includes(w) || l.includes(w)); };
   const out = [];
+  for (const b of list) { if (searchTier(b, q) === 0) { out.push({ b, why: '' }); if (out.length >= n) return out; } }
   for (const b of list) {
-    if (searchTier(b, q) === 0) { out.push(b); if (out.length >= n) break; }
+    if (searchTier(b, q) !== 1) continue;
+    let why = '';
+    if (hitText(b.dhun)) why = `तर्ज़: ${b.dhun}`;
+    else if (hitText(b.singer)) why = `🎤 ${b.singer}`;
+    else if (hitText(b.lyricist)) why = `✍️ ${b.lyricist}`;
+    else { const k = (b.keywords || []).find(x => hitText(x)); why = k ? `#${k}` : 'तर्ज़ / गायक'; }
+    out.push({ b, why });
+    if (out.length >= n) break;
   }
   return out;
 };
@@ -9444,20 +9456,23 @@ const App = () => {
                     }`}
                   />
                   {searchFocus === 'library' && searchQuery.trim().length >= 2 && (() => {
-                    const sug = titleSuggestions(bhajans, searchQuery);
+                    const sug = searchSuggestions(bhajans, searchQuery);
                     if (sug.length === 0) return null;
                     return (
                       <div
                         onPointerDown={(e) => e.preventDefault()}
                         className={`absolute left-0 right-0 top-full mt-1 rounded-xl border shadow-lg z-30 overflow-hidden ${darkMode ? 'bg-[#162226] border-[#0B5A70]/25' : 'bg-white border-[#0B5A70]/15'}`}
                       >
-                        {sug.map(b => (
+                        {sug.map(({ b, why }) => (
                           <button
                             key={b.id}
                             onClick={() => { setSearchFocus(null); openBhajanDetail(b); }}
                             className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 ${darkMode ? 'hover:bg-[#0B5A70]/20 text-gray-100' : 'hover:bg-[#0B5A70]/8 text-gray-900'}`}
                           >
-                            <span className="truncate flex-1">{b.title}</span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate">{b.title}</span>
+                              {why && <span className={`block truncate text-[11px] ${darkMode ? 'text-teal-300/80' : 'text-[#0B5A70]/70'}`}>{why}</span>}
+                            </span>
                             <span className="text-[11px] flex-shrink-0 text-gray-500">{b.deity}</span>
                           </button>
                         ))}
@@ -11775,21 +11790,24 @@ const App = () => {
                     }`}
                   />
                   {searchFocus === 'public' && publicSearchQuery.trim().length >= 2 && (() => {
-                    const sug = titleSuggestions(publicBhajans, publicSearchQuery);
+                    const sug = searchSuggestions(publicBhajans, publicSearchQuery);
                     if (sug.length === 0) return null;
                     return (
                       <div
                         onPointerDown={(e) => e.preventDefault()}
                         className={`absolute left-0 right-0 top-full mt-1 rounded-xl border shadow-lg z-30 overflow-hidden ${darkMode ? 'bg-[#162226] border-[#0B5A70]/25' : 'bg-white border-[#0B5A70]/15'}`}
                       >
-                        {sug.map(b => (
+                        {sug.map(({ b, why }) => (
                           <button
                             key={b.id}
                             onClick={() => { setSearchFocus(null); openPublicBhajanDetail(b); }}
                             className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 ${darkMode ? 'hover:bg-[#0B5A70]/20 text-gray-100' : 'hover:bg-[#0B5A70]/8 text-gray-900'}`}
                           >
-                            <span className="truncate flex-1">{b.title}</span>
-                            <span className={`text-[11px] flex-shrink-0 ${darkMode ? 'text-gray-500' : 'text-gray-500'}`}>{b.deity}</span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate">{b.title}</span>
+                              {why && <span className={`block truncate text-[11px] ${darkMode ? 'text-teal-300/80' : 'text-[#0B5A70]/70'}`}>{why}</span>}
+                            </span>
+                            <span className="text-[11px] flex-shrink-0 text-gray-500">{b.deity}</span>
                           </button>
                         ))}
                       </div>
