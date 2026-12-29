@@ -1,6 +1,30 @@
 {
   "functions": {
-    "api/fetch-lyrics.js": { "maxDuration": 30 },
-    "api/ocr.js": { "maxDuration": 60 }
-  }
+    "api/fetch-lyrics.js": {
+      "maxDuration": 30
+    },
+    "api/ocr.js": {
+      "maxDuration": 60
+    },
+    "api/og.js": {
+      "maxDuration": 10
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "query",
+          "key": "b"
+        },
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Ww]hats[Aa]pp|facebookexternalhit|Facebot|Twitterbot|TelegramBot|Slackbot|LinkedInBot|Discordbot|Pinterest|Googlebot|bingbot|Applebot|SkypeUriPreview|Snapchat|redditbot|Iframely|Embedly|vkShare).*"
+        }
+      ],
+      "destination": "/api/og"
+    }
+  ]
 }
