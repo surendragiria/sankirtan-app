@@ -1117,7 +1117,7 @@ const dayKey = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() +
 
 // Admin user ID (client-side check only hides UI — enforce in Firestore rules!)
 const ADMIN_UID = 'ukY1LbmeVCYv803ipg0wJgyEL1F2';
-const APP_VERSION = '2026.12.14.s152';
+const APP_VERSION = '2026.12.29.s153';
 const AUTO_SCROLL_VIEWS = ['live-program', 'bhajan-detail', 'public-bhajan-detail'];
 const LIVE_SCROLL_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
@@ -7882,11 +7882,30 @@ const App = () => {
   // SESSION 17: opts.isDaily=true (from the "आज का भजन" card)
   // prepends the bilingual "Today's Bhajan" tag to the share
   // text so recipients understand context.
+  // SESSION 153: a library bhajan that is (or came from) a public bhajan
+  // shares with the public deep link too, so recipients land on it in
+  // one tap. Only truly private bhajans (no public counterpart) share
+  // text alone.
+  const publicIdFor = useCallback((b) => {
+    if (!b) return null;
+    const ids = new Set(publicBhajans.map(x => x.id));
+    if (b.savedFromPublicId && ids.has(b.savedFromPublicId)) return b.savedFromPublicId;
+    if (ids.has(b.id)) return b.id; // virtual entry or a public bhajan itself
+    const k = foldSearchKey(b.title || '');
+    if (!k) return null;
+    const same = publicBhajans.filter(x => foldSearchKey(x.title || '') === k);
+    return same.length === 1 ? same[0].id : null;
+  }, [publicBhajans]);
   const handleShareBhajan = useCallback(async (bhajan, isPublic = false, opts = {}) => {
-    const result = await shareBhajan(bhajan, isPublic, opts);
-    if (result === 'copied') showToast('📋 Lyrics copied to clipboard!');
+    let target = bhajan, pub = isPublic;
+    if (!isPublic) {
+      const pid = publicIdFor(bhajan);
+      if (pid) { target = { ...bhajan, id: pid }; pub = true; }
+    }
+    const result = await shareBhajan(target, pub, opts);
+    if (result === 'copied') showToast(pub ? '📋 Lyrics + link copied to clipboard!' : '📋 Lyrics copied to clipboard!');
     else if (result === 'shared') showToast('✓ Shared successfully!');
-  }, [showToast]);
+  }, [showToast, publicIdFor]);
 
   // SESSION 29: share the app itself. Used by the footer link and
   // the final onboarding step to let bhakts invite family/friends
